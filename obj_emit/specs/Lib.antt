@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+from Rattle.obj_write.specs use Bytes
+use Rattle.obj_write.specs as writer
+
+abbrev pub le32 : ℕ → Bytes
+le32 n = writer.le32 n
+
+abbrev pub le16 : ℕ → Bytes
+le16 n = [ n % 256, n / 256 ]
+
+abbrev pub field : Bool → ℕ → Bytes
+field wide n = le32 n ++ cond wide (le32 0) []
+
+-- Header and standard records in a data-only x86 COFF object.
+abbrev pub coff_file : Bool → ℕ → ℕ → ℕ → Bytes
+coff_file wide count symbols n =
+    le16 (cond wide 34404 332) ++ le16 count ++ le32 0 ++ le32 symbols ++ le32 n ++ le32 0
+
+abbrev pub coff_section : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+coff_section lo hi size off reloc count flags =
+    le32 lo ++ le32 hi ++ le32 0 ++ le32 0 ++ le32 size ++ le32 off ++
+    le32 reloc ++ le32 0 ++ le16 count ++ le16 0 ++ le32 flags
+
+abbrev pub coff_symbol : ℕ → ℕ → ℕ → ℕ → Bytes
+coff_symbol lo hi value section =
+    le32 lo ++ le32 hi ++ le32 value ++ le16 section ++ [ 0, 0, 2, 0 ]
+
+abbrev pub coff_reloc : Bool → ℕ → ℕ → Bytes
+coff_reloc wide off id = le32 off ++ le32 id ++ le16 (cond wide 1 6)
+
+-- ELF record layouts. ELF64 fields are zero-extended from the 32-bit profile.
+abbrev pub elf_section : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+elf_section wide name typ flags off size link info align entry =
+    le32 name ++ le32 typ ++ field wide flags ++ field wide 0 ++
+    field wide off ++ field wide size ++ le32 link ++ le32 info ++
+    field wide align ++ field wide entry
+
+abbrev pub elf_symbol : Bool → ℕ → ℕ → ℕ → ℕ → Bytes
+elf_symbol wide name value size section =
+    let tag = [ cond (eqb section 0) 16 17, 0 ] ++ le16 section in
+    let body = field wide value ++ field wide size in
+    le32 name ++ cond wide (tag ++ body) (body ++ tag)
+
+abbrev pub elf_reloc : Bool → ℕ → ℕ → Bytes
+elf_reloc wide off id =
+    cond wide (field true off ++ le32 1 ++ le32 id ++ field true 0)
+              (le32 off ++ le32 (id * 256 + 1))

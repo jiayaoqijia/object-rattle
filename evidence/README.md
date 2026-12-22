@@ -38,3 +38,34 @@ exited 1 with unsolved postconditions. The restored build exited 0.
 
 These mutations predate the new identity, relocation and record emitter
 libraries. They exercise the original record operations and writer.
+
+## Additional record libraries
+
+The new identity, relocation and emitter libraries have five
+[author substitutions](expanded.tsv) and eight separate
+[review substitutions](audit.tsv). Each build exited 1 with an open
+contract goal listed below. Each restored set of record libraries
+built with exit status 0.
+
+| Author substitution | Open contract |
+|---|---|
+| Interpret the wrong value as an undefined COFF symbol | obj_identity coff |
+| Divide the ELF64 symbol field by twice its scale | obj_reloc elf |
+| Invert the external bit for little-endian Mach-O | obj_reloc macho |
+| Write the wrong i386 absolute relocation type in ELF | obj_emit elf_reloc |
+| Write the wrong i386 absolute relocation type in COFF | obj_emit coff_reloc |
+
+| Independent substitution | Open contract |
+|---|---|
+| Treat ELF section symbols as file symbols | obj_identity elf |
+| Accept Mach-O section number zero as indexed | obj_identity macho |
+| Treat weak externals as COFF section symbols | obj_identity coff |
+| Read the ELF64 addend from the info field | obj_reloc elf |
+| Read the neighboring big-endian Mach-O PC bit | obj_reloc macho |
+| Use the COFF offset as the symbol number | obj_reloc coff |
+| Exchange the x86 machine tags | obj_emit coff_file |
+| Write the data pointer into the relocation field | obj_emit coff_section |
+
+The four sets contain 27 distinct substitutions, including 16 from
+independent reviews. They test specific contracts on the affected source
+revisions. They do not audit the Rust adapters or the compiler.

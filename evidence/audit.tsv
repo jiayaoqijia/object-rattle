@@ -1,0 +1,8 @@
+ELF file absolute	info % 16 == 4	info % 16 == 3	obj_identity/src/lib.rt
+Mach zero section	typ == 7 && index != 0	typ == 7	obj_identity/src/lib.rt
+COFF section symbol	class == 104	class == 105	obj_identity/src/lib.rt
+ELF64 addend from info	long(xs, 16, big)	long(xs, 8, big)	obj_reloc/src/lib.rt
+Mach big-endian PC bit	w / 128 % 2 == 1	w / 64 % 2 == 1	obj_reloc/src/lib.rt
+COFF target from address	word(xs, 4, false), half(xs, 8, false)	word(xs, 0, false), half(xs, 8, false)	obj_reloc/src/lib.rt
+COFF wrong machine	if wide { 0x8664 } else { 0x14c }	if wide { 0x14c } else { 0x8664 }	obj_emit/src/lib.rt
+COFF wrong relocation offset	le32(&mut out, reloc);	le32(&mut out, off);	obj_emit/src/lib.rt

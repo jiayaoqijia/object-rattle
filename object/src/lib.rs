@@ -40,7 +40,7 @@ pub struct SymbolInfo {
     pub weak: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionInfo<'a> {
     pub index: usize,
     pub segment_name: Option<&'a [u8]>,
@@ -49,7 +49,7 @@ pub struct SectionInfo<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelocationTarget { Absolute, Symbol(usize), Section(usize) }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Relocation {
     pub offset: u64,
     pub target: RelocationTarget,
@@ -75,11 +75,21 @@ fn classify(tag: u8, index: u16) -> SymbolSection {
     }
 }
 
+// The public summary fields remain writable for existing clients. Table
+// decoding always uses the immutable layout captured at parse time.
+#[derive(Debug)]
+struct Layout {
+    format: u8,
+    machine: u32,
+    big_endian: bool,
+}
+
 #[derive(Debug)]
 pub struct File<'a> {
     pub format: u8,
     pub big_endian: bool,
     pub machine: u32,
+    layout: Layout,
     kind: ObjectKind,
     headers: Vec<&'a [u8]>,
     data: &'a [u8],
@@ -111,6 +121,7 @@ impl<'a> File<'a> {
         let format = kind::parse(data);
         let mut file = Self {
             format, data, machine: 0, big_endian: false, kind: ObjectKind::Unknown,
+            layout: Layout { format, machine: 0, big_endian: false },
             sections: Vec::new(), symbols: Vec::new(), headers: Vec::new(),
             elf_sources: Vec::new(), symbol_info: Vec::new(),
         };
@@ -120,6 +131,8 @@ impl<'a> File<'a> {
             kind::COFF | kind::PE32 | kind::PE64 => file.coff(data, format != kind::COFF)?,
             _ => return None,
         }
+        file.layout.machine = file.machine;
+        file.layout.big_endian = file.big_endian;
         Some(file)
     }
 
@@ -132,8 +145,8 @@ impl<'a> File<'a> {
 
     pub fn section_info(&self, index: usize) -> Option<SectionInfo<'a>> {
         let header = self.headers.get(index.checked_sub(1)?)?;
-        let segment_name = match self.format {
-            kind::MACH32 | kind::MACH64 => Some(fixed(&header[16..32])),
+        let segment_name = match self.layout.format {
+            kind::MACH32 | kind::MACH64 => Some(fixed(header.get(16..32)?)),
             _ => None,
         };
         Some(SectionInfo { index, segment_name })
@@ -218,7 +231,7 @@ impl<'a> File<'a> {
                 return None;
             }
             if read(table, link * stride + 4, 4, big)? != 3 { return None; }
-            let strings = self.sections[link - 1].data;
+            let strings = self.sections.get(link - 1)?.data;
             let row = obj_section::elf(header, big, wide)?;
             let list = window(xs, row.3, row.4)?;
             if list.len() % entry != 0 || list.len() / entry > MAX_ROWS { return None; }
@@ -245,10 +258,10 @@ impl<'a> File<'a> {
             if Some(link) != symtab { continue; }
             let target = read(header, if wide { 44 } else { 28 }, 4, big)? as usize;
             if target == 0 { continue; }
-            if target >= count || matches!(read(self.headers[target - 1], 4, 4, big)?, 4 | 9 | 0x40000014) {
+            if target >= count || matches!(read(self.headers.get(target - 1)?, 4, 4, big)?, 4 | 9 | 0x40000014) {
                 return None;
             }
-            self.elf_sources[target].push(i);
+            self.elf_sources.get_mut(target)?.push(i);
         }
         Some(())
     }
@@ -388,7 +401,7 @@ impl File<'_> {
     pub fn relocations(&self, index: usize) -> Result<Vec<Relocation>, RelocationError> {
         let header = index.checked_sub(1).and_then(|i| self.headers.get(i))
             .ok_or(RelocationError::NoSection)?;
-        match self.format {
+        match self.layout.format {
             kind::ELF32 | kind::ELF64 => self.elf_relocations(index),
             kind::COFF => self.coff_relocations(header),
             kind::MACH32 | kind::MACH64 => self.mach_relocations(header),
@@ -398,22 +411,22 @@ impl File<'_> {
 
     fn elf_relocations(&self, index: usize) -> Result<Vec<Relocation>, RelocationError> {
         use RelocationError::*;
-        let big = self.big_endian;
-        let wide = self.format == kind::ELF64;
+        let big = self.layout.big_endian;
+        let wide = self.layout.format == kind::ELF64;
         let mut out = Vec::new();
-        for &i in &self.elf_sources[index] {
-            let header = self.headers[i];
+        for &i in self.elf_sources.get(index).ok_or(InvalidTable)? {
+            let header = self.headers.get(i).ok_or(InvalidTable)?;
             let explicit = match read(header, 4, 4, big) {
                 Some(4) => true,
                 Some(9) => false,
                 _ => return Err(Unsupported), // compressed relocation records
             };
-            if self.machine == 8 && wide && !big { return Err(Unsupported); }
+            if self.layout.machine == 8 && wide && !big { return Err(Unsupported); }
             let stride = match (wide, explicit) {
                 (false, false) => 8, (false, true) => 12,
                 (true, false) => 16, (true, true) => 24,
             };
-            let bytes = self.sections[i].data;
+            let bytes = self.sections.get(i).ok_or(InvalidTable)?.data;
             if bytes.len() % stride != 0 ||
                 read(header, if wide { 56 } else { 36 }, if wide { 8 } else { 4 }, big) != Some(stride as u64) {
                 return Err(InvalidTable);
@@ -424,7 +437,7 @@ impl File<'_> {
                 let target = if symbol == 0 { RelocationTarget::Absolute }
                     else { RelocationTarget::Symbol(symbol as usize) };
                 let addend = if wide { bits as i64 } else { bits as i32 as i64 };
-                let implicit_addend = !explicit || (self.machine == 94 && raw_type == 1);
+                let implicit_addend = !explicit || (self.layout.machine == 94 && raw_type == 1);
                 out.push(Relocation { offset, target, raw_type, addend, implicit_addend,
                                       subtractor: None, macho: None });
             }
@@ -444,7 +457,7 @@ impl File<'_> {
         let mut out = Vec::new();
         for record in table.chunks_exact(10) {
             let (pos, symbol, typ) = obj_reloc::coff(record).ok_or(InvalidTable)?;
-            let addend = match (self.machine, typ) {
+            let addend = match (self.layout.machine, typ) {
                 (0x8664, 4..=9) => -(typ as i64),
                 (0x14c, 20) | (0x1c4, 10) | (0xaa64 | 0xa641, 17) => -4,
                 _ => 0,
@@ -457,28 +470,34 @@ impl File<'_> {
 
     fn mach_relocations(&self, header: &[u8]) -> Result<Vec<Relocation>, RelocationError> {
         use RelocationError::*;
-        let big = self.big_endian;
-        let pos = if self.format == kind::MACH64 { 56 } else { 48 };
+        let big = self.layout.big_endian;
+        let pos = if self.layout.format == kind::MACH64 { 56 } else { 48 };
         let offset = read(header, pos, 4, big).ok_or(InvalidTable)? as usize;
         let n = read(header, pos + 4, 4, big).ok_or(InvalidTable)? as usize;
         if n == 0 { return Ok(Vec::new()); }
         if n > MAX_ROWS { return Err(TooMany); }
         let table = window(self.data, offset, n * 8).ok_or(InvalidTable)?;
         let mut out = Vec::new();
-        let arm64 = matches!(self.machine, 0x100000c | 0x200000c);
-        let x64 = self.machine == 0x1000007;
+        let arm64 = matches!(self.layout.machine, 0x100000c | 0x200000c);
+        let x64 = self.layout.machine == 0x1000007;
         let mut paired = None;
         let mut subtractor = None;
+        let mut pair_site = None;
         for record in table.chunks_exact(8) {
             let (pos, id, typ, external, pc, length) = obj_reloc::macho(record, big).ok_or(InvalidTable)?;
             if !x64 && pos >= 0x80000000 { return Err(Unsupported); } // scattered
+            if let Some((expected_pos, expected_len)) = pair_site.take() {
+                if pos != expected_pos || length != expected_len { return Err(InvalidTable); }
+                if subtractor.is_some() && (typ != 0 || pc) { return Err(InvalidTable); }
+                if paired.is_some() && !matches!(typ, 2 | 3 | 4) { return Err(InvalidTable); }
+            }
             if arm64 && typ == 10 {
-                if paired.is_some() { return Err(InvalidTable); }
+                pair_site = Some((pos, length));
                 paired = Some(((id << 8) as i32 >> 8) as i64);
                 continue;
             }
             if (arm64 && typ == 1) || (x64 && typ == 5) {
-                if subtractor.is_some() { return Err(InvalidTable); }
+                pair_site = Some((pos, length));
                 subtractor = Some(id as usize);
                 continue;
             }
@@ -487,7 +506,7 @@ impl File<'_> {
                 else { RelocationTarget::Section(id as usize) };
             let mut addend = paired.take().unwrap_or(0);
             let implicit_addend = addend == 0;
-            if pc && (self.machine == 7 || x64) {
+            if pc && (self.layout.machine == 7 || x64) {
                 addend -= 1 << length;
                 if x64 { addend -= match typ { 6 => 1, 7 => 2, 8 => 4, _ => 0 }; }
             }

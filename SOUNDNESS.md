@@ -41,11 +41,32 @@ as the size of a common symbol. Ordinary COFF section numbers are exactly
 symbol address calculation, COFF auxiliary records and storage classes
 are interpreted in the Rust adapter.
 
-The writer contract fixes a 60-byte header, a 32-bit payload length field,
+The identity library classifies the symbol's association with a section
+using the raw file type fields. Indexed results carry a positive number.
+The adapter retains those numbers and raw symbol values independently
+of normalized addresses. Its private layout stores the original format,
+endianness and machine to keep queries independent of public summary edits.
+
+The relocation library checks record widths, plain field extraction and
+ELF addend bits in the ordinary layouts. A caller must distinguish plain
+Mach-O records from scattered or paired entries. The adapter finds tables,
+interprets signed addends, combines selected pairs and adjusts relative
+addends. Those steps have tests only. A raw index can lack a corresponding
+record. No relocation is applied, and no link result is guaranteed.
+
+The obj_write contract fixes a 60-byte header, a 32-bit payload length field,
 file offset 60 and an unchanged payload. The result fits in a 32-bit file
 length or the call returns None. The AnTT specification describes bytes
 independently of the file reader. Interoperability with the upstream
 reader is tested separately.
+
+For multi-section files, obj_emit fixes the byte sequences and lengths
+of the individual COFF header and ELF and COFF section, symbol and absolute
+relocation records. The separate object_write adapter chooses section
+indices, offsets, padding, names, string tables, ELF file headers and
+record order. It assembles the file and enforces profile limits. This
+composition is tested only. The upstream reader checks both symbol and
+relocation target identity in the emitted files.
 
 All claims about the adapter, generated corpus, comparison harness, symbol
 names, command iteration, full file parsing and writer interoperability

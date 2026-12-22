@@ -91,7 +91,7 @@ fn compare(mut xs: &[u8]) -> usize {
             assert_eq!(obj_kind::parse(&data[..end]), expected, "prefix {end} file {files}");
             count += 1;
         }
-        let file = File::parse(data).unwrap_or_else(|| panic!("cannot parse file {files}"));
+        let mut file = File::parse(data).unwrap_or_else(|| panic!("cannot parse file {files}"));
         assert_eq!(file.format, obj_kind::parse(data));
         assert_eq!(file.machine as u64, num(&mut xs));
         let kind = match byte(&mut xs) {
@@ -193,6 +193,39 @@ fn compare(mut xs: &[u8]) -> usize {
             symbols += 1;
             count += 1;
         }
+        if file.machine == 0x100000c && file.section_by_name(b"__info").is_some() {
+            let records = file.relocations(1).unwrap();
+            assert!(records.iter().any(|r| r.subtractor.is_some()));
+            assert!(records.iter().any(|r| !r.implicit_addend && r.addend == -11));
+            let mut bad = data.to_vec();
+            assert_eq!(obj_bytes::read(data, 32, 4, false), Some(25));
+            let row = 32 + 72;
+            let reloc = obj_bytes::read(data, row + 56, 4, false).unwrap() as usize;
+            let n = obj_bytes::read(data, row + 60, 4, false).unwrap() as usize;
+            let pair = (0..n).find(|&i| {
+                let word = obj_bytes::read(data, reloc + i * 8 + 4, 4, false).unwrap();
+                word >> 28 == 10
+            }).unwrap();
+            bad[reloc + (pair + 1) * 8] ^= 1;
+            assert_eq!(File::parse(&bad).unwrap().relocations(1).unwrap_err(),
+                       object::RelocationError::InvalidTable);
+            bad[row + 60..row + 64].copy_from_slice(&((pair + 1) as u32).to_le_bytes());
+            assert_eq!(File::parse(&bad).unwrap().relocations(1).unwrap_err(),
+                       object::RelocationError::InvalidTable);
+        }
+        // Existing clients can edit the public summaries. Decoding must still
+        // use the original file layout, including relocation and segment queries.
+        let original: Vec<_> = (1..=file.sections().len())
+            .map(|id| (file.section_info(id), file.relocations(id))).collect();
+        file.machine = 0;
+        file.big_endian = !file.big_endian;
+        for spoof in [obj_kind::ELF64, obj_kind::MACH64, obj_kind::COFF, obj_kind::PE32] {
+            file.format = spoof;
+            for (i, (info, records)) in original.iter().enumerate() {
+                assert_eq!(&file.section_info(i + 1), info);
+                assert_eq!(&file.relocations(i + 1), records);
+            }
+        }
         files += 1;
         count += 1;
     }
@@ -230,6 +263,83 @@ fn numbers() -> usize {
     count
 }
 
+fn multi_section(out: &mut Vec<u8>) -> usize {
+    use object_write::{Object, Format::*};
+    let mut count = 0;
+    for format in [Coff32, Coff64, Elf32, Elf64] {
+        let elf = matches!(format, Elf32 | Elf64);
+        let wide = matches!(format, Coff64 | Elf64);
+        for n in [16, 17, 255, 4096] {
+            let mut obj = Object::new(format);
+            assert!(obj.write().is_none());
+            assert!(obj.add_data(b"bad", &[], 3).is_none());
+            assert!(obj.add_data(b"/bad", &[], 1).is_none());
+            assert!(obj.add_bss(b"bad\0name", 4, 1).is_none());
+            let zeros = vec![0; n];
+            let a = obj.add_data(b".long-data", &zeros, 8).unwrap();
+            let b = obj.add_data(b".items", b"synthetic table!", 16).unwrap();
+            let c = obj.add_bss(b".zero", 4096, 32).unwrap();
+            assert!(obj.define(b"bad", b, 16, 1).is_none());
+            assert!(obj.define(b"bad", c, u32::MAX, 1).is_none());
+            let defined = obj.define(b"long_data_symbol", b, 4, 8).unwrap();
+            let ext = obj.declare(b"external_data_symbol").unwrap();
+            obj.define(b"storage", c, 8, 16).unwrap();
+            assert!(obj.reference(b, 0, ext).is_none());
+            assert!(obj.reference(c, 0, defined).is_none());
+            assert!(obj.reference(a, u32::MAX, ext).is_none());
+            obj.reference(a, 0, ext).unwrap();
+            assert!(obj.reference(a, 1, ext).is_none());
+            obj.reference(a, 8, defined).unwrap();
+            assert!(obj.reference(a, 0, ext).is_none());
+            let bytes = obj.write().unwrap();
+            assert_eq!(bytes, obj.write().unwrap());
+            let file = File::parse(&bytes).unwrap();
+            assert_eq!(file.kind(), ObjectKind::Relocatable);
+            assert_eq!(file.section_by_name(b".long-data").unwrap().data, zeros);
+            assert_eq!(file.section_by_name(b".items").unwrap().data, b"synthetic table!");
+            let storage = file.section_by_name(b".zero").unwrap();
+            assert_eq!((storage.size, storage.file_range), (4096, None));
+            assert_eq!(file.symbols().len(), 3);
+            let base = if elf { 1 } else { 0 };
+            assert_eq!(file.symbol_info(base).unwrap().section, SymbolSection::Section(2));
+            assert_eq!(file.symbol_info(base + 1).unwrap().section, SymbolSection::Undefined);
+            assert_eq!(file.symbol_info(base + 2).unwrap().section, SymbolSection::Section(3));
+            let records = file.relocations(1).unwrap();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].target, RelocationTarget::Symbol(base + 1));
+            assert_eq!(records[1].target, RelocationTarget::Symbol(base));
+            assert_eq!(records[1].offset, 8);
+            let mut bad = bytes.clone();
+            if elf {
+                let table = obj_bytes::read(&bytes, if wide { 40 } else { 32 }, 4, false).unwrap() as usize;
+                let entry = if wide { 64 } else { 40 };
+                bad[table + 5 * entry - if wide { 8 } else { 4 }] = 0;
+            } else {
+                bad[44..48].fill(255);
+            }
+            assert_eq!(File::parse(&bad).unwrap().relocations(1).unwrap_err(),
+                       object::RelocationError::InvalidTable);
+            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            out.extend_from_slice(&bytes);
+            count += 1;
+        }
+    }
+    // COFF locates its string table through the symbol-table pointer even
+    // when the count is zero. Keep the pointer nonzero for extended names.
+    for format in [Coff32, Coff64] {
+        let mut obj = Object::new(format);
+        obj.add_data(b".records-without-symbols", b"empty index", 4).unwrap();
+        let bytes = obj.write().unwrap();
+        let file = File::parse(&bytes).unwrap();
+        assert!(file.symbols().is_empty());
+        assert_eq!(file.section_by_name(b".records-without-symbols").unwrap().data, b"empty index");
+        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(&bytes);
+        count += 1;
+    }
+    count
+}
+
 fn write_test() -> usize {
     let mut out = Vec::new();
     let mut count = 0;
@@ -260,6 +370,7 @@ fn write_test() -> usize {
             count += 1;
         }
     }
+    count += multi_section(&mut out);
     std::fs::write(std::env::args().nth(2).unwrap(), out).unwrap();
     count
 }

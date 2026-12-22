@@ -1,0 +1,5 @@
+coff-common	if class == 2 { return if value == 0	if class == 2 { return if value == 1	obj_identity/src/lib.rt
+elf-symbol	(info / 4294967296) as u32	(info / 8589934592) as u32	obj_reloc/src/lib.rt
+mach-external	w / 134217728 % 2 == 1	w / 134217728 % 2 == 0	obj_reloc/src/lib.rt
+elf-rel-type	id as u32 * 256 + 1	id as u32 * 256 + 2	obj_emit/src/lib.rt
+coff-rel-type	if wide { 1 } else { 6 }	if wide { 1 } else { 7 }	obj_emit/src/lib.rt

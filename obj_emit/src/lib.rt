@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn le16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.le16 n }
+{
+    out.push((n % 256) as u8);
+    out.push((n / 256) as u8);
+}
+
+fn le32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.le32 n }
+{
+    out.push((n % 256) as u8);
+    out.push((n / 256 % 256) as u8);
+    out.push((n / 65536 % 256) as u8);
+    out.push((n / 16777216) as u8);
+}
+
+fn field(out: &mut Vec<u8>, wide: bool, n: u32)
+    ensures { out.new ≡ out.old ++ specs.field wide n }
+{
+    le32(out, n);
+    if wide { le32(out, 0); }
+}
+
+pub fn coff_file(wide: bool, count: u16, symbols: u32, n: u32) -> Vec<u8>
+    ensures exact { result ≡ specs.coff_file wide count symbols n }
+    ensures size { length result ≡ 20 }
+{
+    let mut out = Vec::new();
+    le16(&mut out, if wide { 0x8664 } else { 0x14c });
+    le16(&mut out, count);
+    le32(&mut out, 0);
+    le32(&mut out, symbols);
+    le32(&mut out, n);
+    le32(&mut out, 0);
+    out
+}
+
+pub fn coff_section(lo: u32, hi: u32, size: u32, off: u32, reloc: u32, count: u16, flags: u32) -> Vec<u8>
+    ensures exact { result ≡ specs.coff_section lo hi size off reloc count flags }
+    ensures width { length result ≡ 40 }
+{
+    let mut out = Vec::new();
+    le32(&mut out, lo);
+    le32(&mut out, hi);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, size);
+    le32(&mut out, off);
+    le32(&mut out, reloc);
+    le32(&mut out, 0);
+    le16(&mut out, count);
+    le16(&mut out, 0);
+    le32(&mut out, flags);
+    out
+}
+
+pub fn coff_symbol(lo: u32, hi: u32, value: u32, section: u16) -> Vec<u8>
+    ensures exact { result ≡ specs.coff_symbol lo hi value section }
+    ensures width { length result ≡ 18 }
+{
+    let mut out = Vec::new();
+    le32(&mut out, lo);
+    le32(&mut out, hi);
+    le32(&mut out, value);
+    le16(&mut out, section);
+    le16(&mut out, 0);
+    le16(&mut out, 2);
+    out
+}
+
+pub fn coff_reloc(wide: bool, off: u32, id: u32) -> Vec<u8>
+    ensures exact { result ≡ specs.coff_reloc wide off id }
+    ensures width { length result ≡ 10 }
+{
+    let mut out = Vec::new();
+    le32(&mut out, off);
+    le32(&mut out, id);
+    le16(&mut out, if wide { 1 } else { 6 });
+    out
+}
+
+pub fn elf_section(wide: bool, name: u32, typ: u32, flags: u32, off: u32, size: u32,
+                   link: u32, info: u32, align: u32, entry: u32) -> Vec<u8>
+    ensures exact { result ≡ specs.elf_section wide name typ flags off size link info align entry }
+    ensures width { length result ≡ cond wide 64 40 }
+{
+    let mut out = Vec::new();
+    le32(&mut out, name);
+    le32(&mut out, typ);
+    field(&mut out, wide, flags);
+    field(&mut out, wide, 0);
+    field(&mut out, wide, off);
+    field(&mut out, wide, size);
+    le32(&mut out, link);
+    le32(&mut out, info);
+    field(&mut out, wide, align);
+    field(&mut out, wide, entry);
+    out
+}
+
+pub fn elf_symbol(wide: bool, name: u32, value: u32, size: u32, section: u16) -> Vec<u8>
+    ensures exact { result ≡ specs.elf_symbol wide name value size section }
+    ensures width { length result ≡ cond wide 24 16 }
+{
+    let mut out = Vec::new();
+    le32(&mut out, name);
+    let tag = if section == 0 { 16u16 } else { 17u16 };
+    if wide {
+        le16(&mut out, tag);
+        le16(&mut out, section);
+        field(&mut out, true, value);
+        field(&mut out, true, size);
+    } else {
+        le32(&mut out, value);
+        le32(&mut out, size);
+        le16(&mut out, tag);
+        le16(&mut out, section);
+    }
+    out
+}
+
+/// i386 R_386_32 REL or x86-64 R_X86_64_64 RELA with zero explicit addend.
+pub fn elf_reloc(wide: bool, off: u32, id: u16) -> Vec<u8>
+    ensures exact { result ≡ specs.elf_reloc wide off id }
+    ensures width { length result ≡ cond wide 24 8 }
+{
+    let mut out = Vec::new();
+    field(&mut out, wide, off);
+    if wide {
+        le32(&mut out, 1);
+        le32(&mut out, id as u32);
+        field(&mut out, true, 0);
+    } else {
+        le32(&mut out, id as u32 * 256 + 1);
+    }
+    out
+}

@@ -58,10 +58,10 @@ fn rich(fmt: object::BinaryFormat, arch: object::Architecture, endian: object::E
     let b = obj.add_section(b"__B".to_vec(), b"__info".to_vec(), SectionKind::Data);
     obj.append_section_data(a, &[0;32], 8);
     obj.append_section_data(b, &[0x55;16], 8);
-    if fmt == Coff {
+    if matches!(fmt, Coff | Elf) {
         obj.add_file_symbol(b"synthetic-long-file-name-for-auxiliary-symbols.dat".to_vec());
-        obj.section_symbol(a);
     }
+    if fmt == Coff { obj.section_symbol(a); }
     let symbol = |name: &[u8], value, size, section, weak| Symbol {
         name: name.to_vec(), value, size, section, weak, kind: SymbolKind::Data,
         scope: SymbolScope::Linkage, flags: object::SymbolFlags::None,
@@ -82,13 +82,39 @@ fn rich(fmt: object::BinaryFormat, arch: object::Architecture, endian: object::E
     }
     if arch == X86_64 || (fmt == MachO && arch == Aarch64) {
         obj.add_relocation(a, Relocation {
-            offset: 16, symbol: import, addend: -4,
+            offset: 16, symbol: import, addend: if fmt == Coff { -9 } else { -4 },
             flags: RelocationFlags::Generic {
                 kind: K::Relative, encoding: object::RelocationEncoding::Generic, size: 32,
             },
         }).unwrap();
     }
-    obj.write().unwrap()
+    if fmt == MachO && arch == Aarch64 {
+        obj.add_relocation(a, Relocation {
+            offset: 24, symbol: import, addend: -11,
+            flags: RelocationFlags::MachO {
+                r_type: object::macho::ARM64_RELOC_PAGE21, r_pcrel: true, r_length: 2,
+            },
+        }).unwrap();
+    }
+    let mut bytes = obj.write().unwrap();
+    if fmt == MachO && arch == X86_64 {
+        // Mark an unreferenced row as STAB. Subsequent symbol numbers must not shift.
+        let u32_at = |p: usize| u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
+        let mut cmd = 32;
+        let mut skip = None;
+        for _ in 0..u32_at(16) {
+            if u32_at(cmd) == 2 {
+                let (sym, n, strings) = (u32_at(cmd + 8), u32_at(cmd + 12), u32_at(cmd + 16));
+                for i in 0..n {
+                    let row = sym + i * 16;
+                    if bytes[strings + u32_at(row)..].starts_with(b"_absolute\0") { skip = Some(row); }
+                }
+            }
+            cmd += u32_at(cmd + 4);
+        }
+        bytes[skip.unwrap() + 4] = 0x20;
+    }
+    bytes
 }
 
 fn record(out: &mut Vec<u8>, bytes: &[u8], machine: u32) {
@@ -320,6 +346,59 @@ fn readback(path: &str) {
             count += 1;
         }
     }
+    let mut multi = 0;
+    for (format, arch) in [(Coff, I386), (Coff, X86_64), (Elf, I386), (Elf, X86_64)] {
+        for n in [16, 17, 255, 4096] {
+            let len = u64::from_le_bytes(tail[..8].try_into().unwrap()) as usize;
+            let file = object::File::parse(&tail[8..8 + len]).unwrap();
+            tail = &tail[8 + len..];
+            assert_eq!(file.architecture(), arch);
+            assert_eq!(file.format(), format);
+            assert_eq!(file.kind(), object::ObjectKind::Relocatable);
+            let a = file.section_by_name(".long-data").unwrap();
+            let b = file.section_by_name(".items").unwrap();
+            let c = file.section_by_name(".zero").unwrap();
+            assert_eq!(a.data().unwrap(), vec![0; n]);
+            assert_eq!(b.data().unwrap(), b"synthetic table!");
+            assert_eq!((a.align(), b.align(), c.align()), (8, 16, 32));
+            assert_eq!(c.kind(), SectionKind::UninitializedData);
+            assert_eq!((c.size(), c.file_range()), (4096, None));
+            let syms: Vec<_> = file.symbols().collect();
+            assert_eq!(syms.len(), 3);
+            assert_eq!(syms[0].name_bytes().unwrap(), b"long_data_symbol");
+            assert_eq!(syms[0].section_index(), Some(b.index()));
+            assert_eq!(syms[0].address(), 4);
+            assert_eq!(syms[0].size(), if format == Elf { 8 } else { 0 });
+            assert_eq!(syms[1].name_bytes().unwrap(), b"external_data_symbol");
+            assert!(syms[1].is_undefined());
+            assert_eq!(syms[2].section_index(), Some(c.index()));
+            assert_eq!(syms[2].address(), 8);
+            assert!(syms.iter().all(|s| s.is_global()));
+            let records: Vec<_> = a.relocations().collect();
+            assert_eq!(records.len(), 2);
+            for ((offset, r), (place, sym)) in records.iter().zip([(0, 1), (8, 0)]) {
+                assert_eq!(*offset, place);
+                assert_eq!(r.target(), object::RelocationTarget::Symbol(syms[sym].index()));
+                assert_eq!(r.addend(), 0);
+                assert_eq!(r.kind(), object::RelocationKind::Absolute);
+                assert_eq!(r.size(), if arch == I386 { 32 } else { 64 });
+                assert_eq!(r.has_implicit_addend(), format == Coff || arch == I386);
+            }
+            multi += 1;
+        }
+    }
+    println!("object 0.41.1 read back {multi} multi-section ELF/COFF files with relocations");
+    for arch in [I386, X86_64] {
+        let len = u64::from_le_bytes(tail[..8].try_into().unwrap()) as usize;
+        let file = object::File::parse(&tail[8..8 + len]).unwrap();
+        tail = &tail[8 + len..];
+        assert_eq!(file.architecture(), arch);
+        assert_eq!(file.format(), Coff);
+        assert_eq!(file.symbols().count(), 0);
+        assert_eq!(file.sections().count(), 1);
+        assert_eq!(file.section_by_name(".records-without-symbols").unwrap().data().unwrap(), b"empty index");
+    }
+    println!("object 0.41.1 read back 2 COFF long section names with no symbols");
     assert!(tail.is_empty());
     println!("object 0.41.1 read back {count} COFF files");
 }
