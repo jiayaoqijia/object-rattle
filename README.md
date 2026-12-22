@@ -68,9 +68,9 @@ x86-64 Linux target. See [SOUNDNESS.md](SOUNDNESS.md) for the proof boundary.
 |---|---|
 | `obj_bytes` | Exact borrowed windows or rejection, overflow-safe tests, endian reads at widths 1, 2, 4 and 8, and the first NUL position |
 | `obj_kind` | Classification by supported signatures, minimum input length and a bounded PE header position |
-| `obj_header` | Exact fixed fields for ELF32/64, Mach-O32/64 and COFF file headers |
+| `obj_header` | Exact fixed fields for ELF32/64, Mach-O32/64 and COFF, plus ELF program table and PE directory extent checks |
 | `obj_section` | Name index, address, logical size, file offset, file size and storage flag. File size cannot exceed logical size |
-| `obj_symbol` | ELF and Mach-O symbol fields and flags, Mach-O debugging record exclusion and raw COFF symbol fields |
+| `obj_symbol` | ELF and Mach-O symbol fields and flags, Mach-O debugging record exclusion, raw COFF fields and ordinary section number classification |
 | `obj_write` | Exact bytes and output length for a single .data COFF object for i386 or x86-64, with rejection beyond the length limit |
 
 The checker rejected [six deliberate value changes](evidence/README.md),
@@ -86,10 +86,13 @@ objects and read both those objects and synthetic PE images. They compare
 Mach-O byte orders and word sizes, three COFF machines, PE32 and PE32+.
 The upstream reader also checks 18 outputs of the Rattle writer.
 
+A separate boundary corpus compares upstream parse outcomes on 50 ELF
+and PE headers. It checks 13 COFF symbol addresses including the last
+ordinary section number, 0xfeff, and reserved values from 0xff00 onward.
 The harness compares signature detection on all 65,536 two-byte prefixes
 padded with zeros to 16 bytes and on every prefix of each fixture. It
 exercises near-overflow offsets, truncated inputs and modified table fields.
-The harness reported 548,978 cases including local boundary checks.
+The harness reported 549,043 cases including local boundary checks.
 Readback by the Rust crate is a separate step after that count.
 No object file is executed or linked. See [tests/run.sh](tests/run.sh).
 
@@ -104,6 +107,9 @@ No object file is executed or linked. See [tests/run.sh](tests/run.sh).
   records each, with at most 4,096 bytes per string-table name. Only ordinary
   decimal long COFF section names are resolved. Some valid files fall outside
   these limits. Unsupported or malformed fields may also pass unexamined.
+- The adapter omits symbol section identities, raw common symbol values and
+  Mach-O segment names. It rejects inconsistent COFF long-name prefixes,
+  even if the upstream reader could resolve the last four bytes.
 - The writer has one fixed section name and no symbols or relocations.
   There is no ELF or Mach-O writer and no claim of linker compatibility.
 

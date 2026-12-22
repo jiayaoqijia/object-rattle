@@ -26,3 +26,18 @@ abbrev pub coff : bytes.Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
 coff xs = cond (leb 20 (length xs))
     (Some (bytes.half xs 0 false, bytes.half xs 2 false, bytes.word xs 8 false,
            bytes.word xs 12 false, bytes.half xs 16 false)) None
+
+abbrev pub programs : bytes.Bytes → Bool → Bool → Bool
+programs xs big wide =
+    let off = cond wide (bytes.long xs 32 big) (bytes.word xs 28 big) in
+    let size = bytes.half xs (cond wide 54 42) big in
+    let count = bytes.half xs (cond wide 56 44) big in
+    let fits = leb (off + (cond wide 56 32) * count) (length xs) in
+    leb (cond wide 64 52) (length xs) &&
+        (eqb off 0 || eqb count 0 ||
+         (ltb count 65535 && eqb size (cond wide 56 32) && fits))
+
+abbrev pub directories : bytes.Bytes → Bool → Bool
+directories xs wide =
+    let n = bytes.word xs (cond wide 108 92) false in
+    leb ((cond wide 112 96) + 8 * n) (length xs)

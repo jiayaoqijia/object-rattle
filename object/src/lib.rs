@@ -86,6 +86,7 @@ impl<'a> File<'a> {
         self.big_endian = big;
         let (_, machine, start, stride, count, index) = obj_header::elf(xs, big, wide)?;
         self.machine = machine as u32;
+        if !obj_header::programs(xs, big, wide) { return None; }
         if start == 0 { return (count == 0 && index == 0).then_some(()); }
         if index >= count || stride != if wide { 64 } else { 40 } { return None; }
         let table = window(xs, start, count * stride)?;
@@ -176,6 +177,7 @@ impl<'a> File<'a> {
         let (cpu, count, symbols, nsyms, opt) = obj_header::coff(xs.get(pos..)?)?;
         self.machine = cpu as u32;
         let optional = window(xs, pos + 20, opt)?;
+        if image && !obj_header::directories(optional, self.format == kind::PE64) { return None; }
         let base = match self.format {
             kind::PE32 if opt >= 96 => read(optional, 28, 4, false)?,
             kind::PE64 if opt >= 112 => read(optional, 24, 8, false)?,
@@ -207,12 +209,13 @@ impl<'a> File<'a> {
             let aux = window(list, (index + 1) * 18, naux as usize * 18)?;
             let name = if class == 103 && naux != 0 {
                 fixed(aux)
-            } else if bytes[..4] == [0;4] {
+            } else if bytes[0] == 0 {
+                if bytes[..4] != [0;4] { return None; }
                 let i = read(bytes, 4, 4, false)? as usize;
                 if i < 4 { return None; }
                 string(strings, i)?
             } else { fixed(&bytes[..8]) };
-            let address = if section != 0 && section < 0xfffe && matches!(class, 2 | 3 | 6 | 105) {
+            let address = if obj_symbol::ordinary(section) && matches!(class, 2 | 3 | 6 | 105) {
                 self.sections.get(section as usize - 1)?.address.checked_add(value as u64)?
             } else { 0 };
             let size = if class == 2 && section == 0 {

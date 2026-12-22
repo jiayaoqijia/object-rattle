@@ -35,3 +35,28 @@ pub fn coff(xs: &[u8]) -> Option<(u16, usize, usize, usize, usize)>
           word(xs, 8, false) as usize, word(xs, 12, false) as usize,
           half(xs, 16, false) as usize))
 }
+
+/// Bound the ordinary ELF program table even if the file has no sections.
+/// As in object, offset zero or count zero denotes absence. PN_XNUM needs
+/// extended section numbering and is unsupported for nonempty tables.
+pub fn programs(xs: &[u8], big: bool, wide: bool) -> bool
+    ensures exact { result ≡ specs.programs xs.now big wide }
+{
+    if xs.len() < (if wide { 64 } else { 52 }) { return false; }
+    let off = if wide { long(xs, 32, big) as usize } else { word(xs, 28, big) as usize };
+    let count = half(xs, if wide { 56 } else { 44 }, big) as usize;
+    if off == 0 || count == 0 { return true; }
+    let size = half(xs, if wide { 54 } else { 42 }, big) as usize;
+    if count == 65535 || size != (if wide { 56 } else { 32 }) { return false; }
+    off <= xs.len() && size * count <= xs.len() - off
+}
+
+/// The slice must be exactly the optional header, excluding the section table.
+pub fn directories(xs: &[u8], wide: bool) -> bool
+    ensures exact { result ≡ specs.directories xs.now wide }
+{
+    let fixed = if wide { 112usize } else { 96usize };
+    if xs.len() < fixed { return false; }
+    let n = word(xs, fixed - 4, false) as usize;
+    8 * n <= xs.len() - fixed
+}

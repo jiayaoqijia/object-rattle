@@ -42,3 +42,11 @@ pub fn coff(xs: &[u8]) -> Option<(u32, u16, u16, u8, u8)>
     if xs.len() < 18 { return None; }
     Some((word(xs, 8, false), half(xs, 12, false), half(xs, 14, false), xs[16], xs[17]))
 }
+
+/// In a regular COFF symbol, the top 256 numbers are reserved. Zero
+/// denotes no defining section. BigObj uses a different record format.
+pub fn ordinary(section: u16) -> bool
+    ensures exact { result ≡ (ltb 0 section && leb section 65279) }
+{
+    section != 0 && section < 0xff00
+}

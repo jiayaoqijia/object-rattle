@@ -55,6 +55,27 @@ fn compare(mut xs: &[u8]) -> usize {
         assert_eq!(obj_kind::parse(&header), byte(&mut xs));
         count += 1;
     }
+    for case in 0..50 {
+        let data = blob(&mut xs);
+        assert_eq!(File::parse(data).is_some(), byte(&mut xs) != 0, "table case {case}");
+        count += 1;
+    }
+    for n in [6, 7] {
+        let bytes = blob(&mut xs);
+        let file = File::parse(bytes).unwrap();
+        assert_eq!(num(&mut xs), n);
+        assert_eq!(file.symbols().len(), n as usize);
+        for symbol in file.symbols() {
+            assert_eq!(symbol.address, num(&mut xs));
+            count += 1;
+        }
+        let mut malformed = bytes.to_vec();
+        let symbol_offset = obj_bytes::read(bytes, 8, 4, false).unwrap() as usize;
+        malformed[symbol_offset] = 0; // Mixed long and short name encoding
+        assert!(File::parse(&malformed).is_none());
+        count += 1;
+    }
+    println!("Compared 50 ELF and PE table cases and 13 COFF symbol addresses");
     let mut files = 0;
     let mut sections = 0;
     let mut symbols = 0;

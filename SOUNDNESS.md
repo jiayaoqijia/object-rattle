@@ -24,11 +24,21 @@ supported layout. The contracts do not establish that the record belongs
 to a valid file or that its data fits elsewhere. The Rust adapter applies
 separate checked windows for file ranges.
 
+The program table predicate accepts an ordinary ELF table only when
+the class-specific stride is correct and the mathematical extent fits the
+input. As in object, zero offset or zero count means absence. The extended
+count marker 65535 is unsupported at nonzero offsets. The PE predicate
+checks the fixed optional header and eight bytes per declared directory.
+The caller supplies a slice limited to the optional header. The predicates
+check storage bounds without interpreting program headers or directories.
+
 The section model distinguishes logical size from stored size. It excludes
 ELF SHT_NOBITS, the three Mach-O zero-fill types and uninitialized COFF.
 PE storage is capped at the smaller of raw and virtual size. The symbol
 model accounts for ELF common symbols and uses the Mach-O undefined value
-as the size of a common symbol. COFF auxiliary records and storage classes
+as the size of a common symbol. Ordinary COFF section numbers are exactly
+1 through 0xfeff. Reserved numbers and zero do not index sections. The
+symbol address calculation, COFF auxiliary records and storage classes
 are interpreted in the Rust adapter.
 
 The writer contract fixes a 60-byte header, a 32-bit payload length field,

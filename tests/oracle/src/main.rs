@@ -88,6 +88,116 @@ fn pe(wide: bool, size: u32) -> Vec<u8> {
     xs
 }
 
+// Table extents are checked independently of the ordinary section comparisons.
+fn elf_programs(wide: bool, big: bool, offset: u64, stride: u16, count: u16, len: usize) -> Vec<u8> {
+    let mut xs = vec![0;len];
+    xs[..4].copy_from_slice(b"\x7fELF");
+    xs[4] = if wide { 2 } else { 1 };
+    xs[5] = if big { 2 } else { 1 };
+    xs[6] = 1;
+    let mut set = |i: usize, n: u64, width: usize| {
+        let le = n.to_le_bytes();
+        xs[i..i + width].copy_from_slice(&le[..width]);
+        if big { xs[i..i + width].reverse(); }
+    };
+    set(16, 2, 2);
+    set(18, if wide { 62 } else { 3 }, 2);
+    set(20, 1, 4);
+    set(if wide { 32 } else { 28 }, offset, if wide { 8 } else { 4 });
+    let pos = if wide { 52 } else { 40 };
+    set(pos, if wide { 64 } else { 52 }, 2);
+    set(pos + 2, stride.into(), 2);
+    set(pos + 4, count.into(), 2);
+    xs
+}
+
+fn directory_case(wide: bool, space: usize, count: u32) -> Vec<u8> {
+    let mut xs = pe(wide, 3);
+    let optional = if wide { 112 } else { 96 };
+    let table = 88 + optional;
+    xs.copy_within(table..table + 80, table + space);
+    xs[table..table + space].fill(0);
+    xs[84..86].copy_from_slice(&((optional + space) as u16).to_le_bytes());
+    xs[table - 4..table].copy_from_slice(&count.to_le_bytes());
+    xs
+}
+
+fn coff_symbols(section_count: u16, indices: &[u16]) -> Vec<u8> {
+    let start = 20 + section_count as usize * 40;
+    let strings = start + indices.len() * 18;
+    let mut xs = vec![0;strings + 4];
+    xs[0..2].copy_from_slice(&0x8664u16.to_le_bytes());
+    xs[2..4].copy_from_slice(&section_count.to_le_bytes());
+    xs[8..12].copy_from_slice(&(start as u32).to_le_bytes());
+    xs[12..16].copy_from_slice(&(indices.len() as u32).to_le_bytes());
+    for (n, section) in xs[20..start].chunks_exact_mut(40).enumerate() {
+        section[0] = b'd';
+        section[12..16].copy_from_slice(&((n as u32 + 1) * 16).to_le_bytes());
+        section[36] = 128;
+    }
+    for (record, index) in xs[start..strings].chunks_exact_mut(18).zip(indices) {
+        record[..3].copy_from_slice(b"sym");
+        record[8] = 7;
+        record[12..14].copy_from_slice(&index.to_le_bytes());
+        record[16] = 2;
+    }
+    xs[strings] = 4;
+    xs
+}
+
+fn boundaries(out: &mut Vec<u8>) {
+    let mut total = 0;
+    let mut check = |bytes: Vec<u8>, valid: bool| {
+        let ok = object::File::parse(&bytes[..]).is_ok();
+        assert_eq!(ok, valid, "table case {total}");
+        blob(out, &bytes);
+        out.push(ok as u8);
+        total += 1;
+    };
+    for wide in [false, true] {
+        let head = if wide { 64 } else { 52 };
+        let stride = if wide { 56 } else { 32 };
+        let full = head + stride;
+        for big in [false, true] {
+            for (off, width, count, len, valid) in [
+                (head as u64, stride, 1, full, true),
+                (head as u64, stride, 1, full - 1, false),
+                (head as u64, stride, 1, head, false),
+                (head as u64, stride, 2, full, false),
+                (head as u64, stride - 1, 1, full, false),
+                (head as u64, stride, 0, head, true),
+                (0, stride, 1, head, true),
+                (u64::MAX, stride, 1, full, false),
+                (head as u64, stride, 65535, full, false),
+            ] {
+                check(elf_programs(wide, big, off, width as u16, count, len), valid);
+            }
+        }
+        for (space, count, valid) in [
+            (0, 0, true), (0, 1, false), (7, 1, false), (8, 1, true),
+            (15, 2, false), (16, 2, true), (16, u32::MAX, false),
+        ] {
+            check(directory_case(wide, space, count), valid);
+        }
+    }
+    assert_eq!(total, 50);
+    for (sections, indices) in [
+        (1, &[0, 1, 0xff00, 0xfffd, 0xfffe, 0xffff][..]),
+        (0xfeff, &[0, 1, 0xfeff, 0xff00, 0xfffd, 0xfffe, 0xffff][..]),
+    ] {
+        let bytes = coff_symbols(sections, indices);
+        let file = object::File::parse(&bytes[..]).unwrap();
+        assert_eq!(file.symbols().count(), indices.len());
+        blob(out, &bytes);
+        put(out, indices.len() as u64);
+        for (symbol, &index) in file.symbols().zip(indices) {
+            let expected = if (1..=0xfeff).contains(&index) { index as u64 * 16 + 7 } else { 0 };
+            assert_eq!(symbol.address(), expected);
+            put(out, symbol.address());
+        }
+    }
+}
+
 fn readback(path: &str) {
     let data = fs::read(path).unwrap();
     let mut tail = &data[..];
@@ -128,6 +238,7 @@ fn main() {
         header[..2].copy_from_slice(&n.to_le_bytes());
         out.push(tag(&header));
     }
+    boundaries(&mut out);
     let mut count = 0;
     for (fmt, arch, endian, cpu) in [
         (Elf, X86_64, Little, 62), (Elf, I386, Little, 3),
