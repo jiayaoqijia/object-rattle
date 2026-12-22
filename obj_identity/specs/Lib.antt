@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+-- Unknown, no associated section, undefined, absolute, common, indexed.
+abbrev pub ordinary : ℕ → Bool
+ordinary i = ltb 0 i && ltb i 65280
+
+abbrev pub elf : ℕ → ℕ → ℕ
+elf index info =
+    cond (eqb index 0) 2
+    (cond (eqb index 65521) (cond (eqb (info % 16) 4) 1 3)
+    (cond (eqb index 65522) 4 (cond (ordinary index) 5 0)))
+
+abbrev pub macho : ℕ → ℕ → ℕ → ℕ
+macho index tag value =
+    let typ = tag / 2 % 8 in
+    cond (leb 32 tag) 0
+    (cond (eqb typ 0) (cond (eqb value 0) 2 4)
+    (cond (eqb typ 1) 3
+    (cond (eqb typ 7 && ltb 0 index) 5 0)))
+
+abbrev pub coff : ℕ → ℕ → ℕ → ℕ
+coff index class value =
+    cond (eqb index 0)
+        (cond (eqb class 2) (cond (eqb value 0) 2 4)
+        (cond (eqb class 104) 2 0))
+    (cond (eqb index 65535) 3
+    (cond (eqb index 65534 && eqb class 103) 1
+    (cond (ordinary index) 5 0)))

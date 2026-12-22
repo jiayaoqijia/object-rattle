@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Compare section metadata and bytes, classify prefixes, and check arithmetic edges.
-use object::File;
+use object::{File, ObjectKind, RelocationTarget, SymbolSection};
 
 fn take<'a>(xs: &mut &'a [u8], n: usize) -> &'a [u8] {
     let (a, b) = xs.split_at(n);
@@ -76,6 +76,8 @@ fn compare(mut xs: &[u8]) -> usize {
         count += 1;
     }
     println!("Compared 50 ELF and PE table cases and 13 COFF symbol addresses");
+    let mut relocs = 0;
+    let mut duplicates = 0;
     let mut files = 0;
     let mut sections = 0;
     let mut symbols = 0;
@@ -92,9 +94,23 @@ fn compare(mut xs: &[u8]) -> usize {
         let file = File::parse(data).unwrap_or_else(|| panic!("cannot parse file {files}"));
         assert_eq!(file.format, obj_kind::parse(data));
         assert_eq!(file.machine as u64, num(&mut xs));
+        let kind = match byte(&mut xs) {
+            1 => ObjectKind::Relocatable, 2 => ObjectKind::Executable,
+            3 => ObjectKind::Dynamic, 4 => ObjectKind::Core, _ => ObjectKind::Unknown,
+        };
+        assert_eq!(file.kind(), kind);
         assert_eq!(file.big_endian, byte(&mut xs) != 0);
         assert_eq!(file.sections().len() as u64, num(&mut xs));
-        for section in file.sections() {
+        assert!(file.section_by_index(0).is_none());
+        assert!(file.relocations(0).is_err());
+        for (pos, section) in file.sections().iter().enumerate() {
+            let index = num(&mut xs) as usize;
+            assert_eq!(index, pos + 1);
+            let info = file.section_info(index).unwrap();
+            assert_eq!(info.index, index);
+            assert_eq!(file.section_by_index(index).unwrap(), section);
+            let seg = if byte(&mut xs) == 1 { Some(blob(&mut xs)) } else { None };
+            assert_eq!(info.segment_name, seg);
             let name = blob(&mut xs);
             assert_eq!(section.name, name);
             assert_eq!(section.address, num(&mut xs));
@@ -102,7 +118,46 @@ fn compare(mut xs: &[u8]) -> usize {
             let range = if byte(&mut xs) == 1 { Some((num(&mut xs), num(&mut xs))) } else { None };
             assert_eq!(section.file_range, range);
             assert_eq!(section.data, blob(&mut xs));
-            assert_eq!(file.section_by_name(name).unwrap().data, section.data);
+            let first = file.sections()[..=pos].iter().find(|s| s.name == name).unwrap();
+            assert_eq!(file.section_by_name(name).unwrap(), first);
+            if name == b"__info" && file.sections()[..pos].iter().any(|s| s.name == name) {
+                assert_ne!(first.data, section.data);
+                duplicates += 1;
+            }
+            if let Some(seg) = seg {
+                assert_eq!(file.section_in_segment(seg, name).unwrap(), section);
+            }
+            let n = num(&mut xs) as usize;
+            if matches!(file.format, obj_kind::PE32 | obj_kind::PE64) {
+                assert_eq!(file.relocations(index).unwrap_err(), object::RelocationError::Unsupported);
+                assert_eq!(n, 0);
+            } else {
+                let records = file.relocations(index).unwrap();
+                assert_eq!(records.len(), n, "file {files} section {index}");
+                for r in records {
+                    assert_eq!(r.offset, num(&mut xs));
+                    let tag = byte(&mut xs);
+                    let id = num(&mut xs) as usize;
+                    let expected = match tag {
+                        0 => RelocationTarget::Absolute,
+                        1 => RelocationTarget::Symbol(id),
+                        2 => RelocationTarget::Section(id),
+                        _ => panic!(),
+                    };
+                    assert_eq!(r.target, expected);
+                    if tag == 1 { assert!(file.symbol_by_index(id).is_some()); }
+                    if tag == 2 { assert!(file.section_by_index(id).is_some()); }
+                    assert_eq!(r.addend, num(&mut xs) as i64);
+                    assert_eq!(r.implicit_addend, byte(&mut xs) != 0);
+                    let sub = num(&mut xs);
+                    assert_eq!(r.subtractor, (sub != u64::MAX).then_some(sub as usize));
+                    assert_eq!(r.raw_type as u64, num(&mut xs));
+                    let flags = byte(&mut xs);
+                    assert_eq!(r.macho, (flags != 0).then_some((flags & 4 != 0, flags & 3)));
+                    relocs += 1;
+                    count += 1;
+                }
+            }
             sections += 1;
             count += 1;
         }
@@ -115,13 +170,36 @@ fn compare(mut xs: &[u8]) -> usize {
             assert_eq!(sym.size, num(&mut xs), "file {files} {sym:?}");
             assert_eq!(sym.undefined, byte(&mut xs) != 0, "file {files} {sym:?}");
             assert_eq!(sym.global, byte(&mut xs) != 0, "file {files} {sym:?}");
+            assert_eq!(file.symbol_by_index(sym.index).unwrap(), sym);
+            let info = file.symbol_info(sym.index).unwrap();
+            assert_eq!(info.index, sym.index);
+            assert_eq!(info.weak, byte(&mut xs) != 0);
+            let tag = byte(&mut xs);
+            let id = num(&mut xs) as usize;
+            let location = match tag {
+                1 => SymbolSection::None, 2 => SymbolSection::Undefined,
+                3 => SymbolSection::Absolute, 4 => SymbolSection::Common,
+                5 => SymbolSection::Section(id), _ => SymbolSection::Unknown,
+            };
+            assert_eq!(info.section, location, "file {files}, {sym:?}");
+            if tag == 5 {
+                assert_eq!(id, info.raw_section as usize);
+                assert!(file.section_by_index(id).is_some());
+            }
+            if tag == 4 {
+                let align = matches!(file.format, obj_kind::ELF32 | obj_kind::ELF64);
+                assert_eq!(info.raw_value, if align { 8 } else { 16 });
+            }
             symbols += 1;
             count += 1;
         }
         files += 1;
         count += 1;
     }
-    assert_eq!(files, 170);
+    assert_eq!(files, 183);
+    assert_eq!(duplicates, 13);
+    assert!(relocs >= 26);
+    println!("Compared {relocs} relocations and {duplicates} duplicate sections");
     println!("Read {files} files, {sections} sections and {symbols} symbols");
     count
 }

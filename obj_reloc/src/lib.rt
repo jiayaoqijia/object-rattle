@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use obj_bytes::{half, word, long};
+
+/// Ordinary ELF REL or RELA record. The last field retains the raw
+/// two's-complement bits. REL does not store an explicit addend.
+pub fn elf(xs: &[u8], big: bool, wide: bool, explicit: bool) -> Option<(u64, u32, u32, u64)>
+    ensures exact { result ≡ specs.elf xs.now big wide explicit }
+    ensures implicit { (p : _) → result ≡ Some p → explicit ≡ false → p.3 ≡ 0 }
+{
+    if wide {
+        if xs.len() < 16 || (explicit && xs.len() < 24) { return None; }
+        let info = long(xs, 8, big);
+        let a = if explicit { long(xs, 16, big) } else { 0 };
+        return Some((long(xs, 0, big), (info / 4294967296) as u32, (info % 4294967296) as u32, a));
+    }
+    if xs.len() < 8 || (explicit && xs.len() < 12) { return None; }
+    let info = word(xs, 4, big);
+    let a = if explicit { word(xs, 8, big) as u64 } else { 0 };
+    Some((word(xs, 0, big) as u64, info / 256, info % 256, a))
+}
+
+/// Plain relocation fields. Caller handles scattered and paired records.
+pub fn macho(xs: &[u8], big: bool) -> Option<(u32, u32, u8, bool, bool, u8)>
+    ensures exact { result ≡ specs.macho xs.now big }
+    ensures bounds { (p : _) → result ≡ Some p → (p.1 < 16777216) × (p.2 < 16) × (p.5 < 4) }
+{
+    if xs.len() < 8 { return None; }
+    let off = word(xs, 0, big);
+    let w = word(xs, 4, big);
+    if big {
+        return Some((off, w / 256, (w % 16) as u8,
+                     w / 16 % 2 == 1, w / 128 % 2 == 1, (w / 32 % 4) as u8));
+    }
+    Some((off, w % 16777216, (w / 268435456) as u8,
+          w / 134217728 % 2 == 1, w / 16777216 % 2 == 1, (w / 33554432 % 4) as u8))
+}
+
+/// COFF section-relative offset, raw symbol-table index and type.
+pub fn coff(xs: &[u8]) -> Option<(u32, u32, u16)>
+    ensures exact { result ≡ specs.coff xs.now }
+{
+    if xs.len() < 10 { return None; }
+    Some((word(xs, 0, false), word(xs, 4, false), half(xs, 8, false)))
+}

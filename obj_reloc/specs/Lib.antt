@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+use Rattle.obj_bytes.specs as bytes
+
+-- (offset, symbol index, type, raw addend bits). Excludes nonstandard r_info.
+abbrev pub elf : bytes.Bytes → Bool → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ)
+elf xs big wide explicit =
+    let size = cond wide (cond explicit 24 16) (cond explicit 12 8) in
+    let off = cond wide (bytes.long xs 0 big) (bytes.word xs 0 big) in
+    let info = cond wide (bytes.long xs 8 big) (bytes.word xs 4 big) in
+    let scale = cond wide 4294967296 256 in
+    let addend = cond wide (bytes.long xs 16 big) (bytes.word xs 8 big) in
+    cond (leb size (length xs))
+        (Some (off, info / scale, info % scale, cond explicit addend 0)) None
+
+-- Plain non-scattered records in Mach-O bit-field order.
+abbrev pub macho : bytes.Bytes → Bool → Option (ℕ × ℕ × ℕ × Bool × Bool × ℕ)
+macho xs big =
+    let w = bytes.word xs 4 big in
+    let index = cond big (w / 256) (w % 16777216) in
+    let typ = cond big (w % 16) (w / 268435456) in
+    let ext = cond big (w / 16 % 2) (w / 134217728 % 2) in
+    let pc = cond big (w / 128 % 2) (w / 16777216 % 2) in
+    let size = cond big (w / 32 % 4) (w / 33554432 % 4) in
+    cond (leb 8 (length xs))
+        (Some (bytes.word xs 0 big, index, typ, eqb ext 1, eqb pc 1, size)) None
+
+abbrev pub coff : bytes.Bytes → Option (ℕ × ℕ × ℕ)
+coff xs = cond (leb 10 (length xs))
+    (Some (bytes.word xs 0 false, bytes.word xs 4 false, bytes.half xs 8 false)) None

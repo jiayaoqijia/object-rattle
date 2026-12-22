@@ -3,5 +3,5 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "object",
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std", "//obj_bytes", "//obj_kind", "//obj_header", "//obj_section", "//obj_symbol"],
+    deps = ["@rattle//library/std", "//obj_bytes", "//obj_kind", "//obj_header", "//obj_section", "//obj_symbol", "//obj_reloc", "//obj_identity"],
 )

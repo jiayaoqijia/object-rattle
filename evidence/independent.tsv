@@ -1,0 +1,8 @@
+wrong half endian	256 * a + b	256 * b + a	obj_bytes/src/lib.rt
+PE header magic position	i + 24, false	i + 22, false	obj_kind/src/lib.rt
+Mach command count and length swapped	word(xs, 16, big) as usize, word(xs, 20, big) as usize	word(xs, 20, big) as usize, word(xs, 16, big) as usize	obj_header/src/lib.rt
+ELF NOBITS stored	word(xs, 4, big) != 8	word(xs, 4, big) != 7	obj_section/src/lib.rt
+Mach TLS zero fill stored	tag != 18	tag != 17	obj_section/src/lib.rt
+ELF common mistaken for absolute	index == 0xfff2	index == 0xfff1	obj_symbol/src/lib.rt
+Mach common size lost	if und { value } else { 0 }	if und { 0 } else { 0 }	obj_symbol/src/lib.rt
+COFF output loses initialized data flag	0xc0100040	0xc0100000	obj_write/src/lib.rt

@@ -23,14 +23,101 @@ fn blob(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend(bytes);
 }
 
+fn relocation(out: &mut Vec<u8>, offset: u64, r: object::Relocation) {
+    use object::{RelocationFlags as Flags, RelocationTarget as Target};
+    put(out, offset);
+    let (which, number) = match r.target() {
+        Target::Absolute => (0, 0),
+        Target::Symbol(sym) => (1, sym.0),
+        Target::Section(sec) => (2, sec.0),
+        _ => panic!("unsupported relocation target"),
+    };
+    out.push(which);
+    put(out, number as u64);
+    put(out, r.addend() as u64);
+    out.push(r.has_implicit_addend() as u8);
+    put(out, r.subtractor().map(|s| s.0 as u64).unwrap_or(u64::MAX));
+    let (typ, flags) = match r.flags() {
+        Flags::Elf { r_type } => (r_type.0, 0),
+        Flags::Coff { typ } => (typ.0 as u32, 0),
+        Flags::MachO { r_type, r_pcrel, r_length } =>
+            (r_type.0 as u32, 0x80 | (r_pcrel as u8) << 2 | r_length),
+        _ => panic!("unsupported relocation flags"),
+    };
+    put(out, typ as u64);
+    out.push(flags);
+}
+
+// Metadata only. Equal names have different payloads and defining sections.
+// The file and section symbols force auxiliary rows in the COFF symbol table.
+fn rich(fmt: object::BinaryFormat, arch: object::Architecture, endian: object::Endianness) -> Vec<u8> {
+    use object::write::{Relocation, Symbol, SymbolSection as Section};
+    use object::{RelocationFlags, RelocationKind as K, SymbolKind, SymbolScope};
+    let mut obj = object::write::Object::new(fmt, arch, endian);
+    let a = obj.add_section(b"__A".to_vec(), b"__info".to_vec(), SectionKind::Data);
+    let b = obj.add_section(b"__B".to_vec(), b"__info".to_vec(), SectionKind::Data);
+    obj.append_section_data(a, &[0;32], 8);
+    obj.append_section_data(b, &[0x55;16], 8);
+    if fmt == Coff {
+        obj.add_file_symbol(b"synthetic-long-file-name-for-auxiliary-symbols.dat".to_vec());
+        obj.section_symbol(a);
+    }
+    let symbol = |name: &[u8], value, size, section, weak| Symbol {
+        name: name.to_vec(), value, size, section, weak, kind: SymbolKind::Data,
+        scope: SymbolScope::Linkage, flags: object::SymbolFlags::None,
+    };
+    obj.add_symbol(symbol(b"left", 0, 8, Section::Section(a), false));
+    let right = obj.add_symbol(symbol(b"right", 0, 8, Section::Section(b), false));
+    obj.add_symbol(symbol(b"absolute", 27, 0, Section::Absolute, false));
+    obj.add_symbol(symbol(b"common", 8, 16, Section::Common, false));
+    let import = obj.add_symbol(symbol(b"external_name", 0, 0, Section::Undefined, fmt != Coff));
+    let width = if matches!(arch, I386 | PowerPc) { 32 } else { 64 };
+    for (offset, target) in [(0, import), (8, right)] {
+        obj.add_relocation(a, Relocation {
+            offset, symbol: target, addend: if fmt == Elf { -12 } else { 0 },
+            flags: RelocationFlags::Generic {
+                kind: K::Absolute, encoding: object::RelocationEncoding::Generic, size: width,
+            },
+        }).unwrap();
+    }
+    if arch == X86_64 || (fmt == MachO && arch == Aarch64) {
+        obj.add_relocation(a, Relocation {
+            offset: 16, symbol: import, addend: -4,
+            flags: RelocationFlags::Generic {
+                kind: K::Relative, encoding: object::RelocationEncoding::Generic, size: 32,
+            },
+        }).unwrap();
+    }
+    obj.write().unwrap()
+}
+
 fn record(out: &mut Vec<u8>, bytes: &[u8], machine: u32) {
     let file = object::File::parse(bytes).unwrap();
     blob(out, bytes);
     for end in 0..=bytes.len() { out.push(tag(&bytes[..end])); }
-    put(out, machine.into());
+    let cpu = match (file.format(), file.architecture()) {
+        (Elf, X86_64) => 62, (Elf, I386) => 3, (Elf, PowerPc) => 20, (Elf, PowerPc64) => 21,
+        (Elf, Aarch64) => 183, (MachO, I386) => 7, (MachO, X86_64) => 0x1000007,
+        (MachO, Aarch64) => 0x100000c, (MachO, PowerPc) => 18, (MachO, PowerPc64) => 0x1000012,
+        (Coff | Pe, X86_64) => 0x8664, (Coff | Pe, I386) => 0x14c, (Coff, Aarch64) => 0xaa64,
+        _ => panic!("unexpected architecture"),
+    };
+    assert_eq!(machine, cpu);
+    put(out, cpu.into());
+    use object::ObjectKind as Kind;
+    out.push(match file.kind() {
+        Kind::Relocatable => 1, Kind::Executable => 2, Kind::Dynamic => 3, Kind::Core => 4, _ => 0,
+    });
     out.push((!file.is_little_endian()) as u8);
     put(out, file.sections().count() as u64);
     for section in file.sections() {
+        put(out, section.index().0 as u64);
+        if let Some(segment) = section.segment_name_bytes().unwrap() {
+            out.push(1);
+            blob(out, segment);
+        } else {
+            out.push(0);
+        }
         blob(out, section.name_bytes().unwrap());
         put(out, section.address());
         put(out, section.size());
@@ -42,6 +129,8 @@ fn record(out: &mut Vec<u8>, bytes: &[u8], machine: u32) {
             out.push(0);
         }
         blob(out, section.data().unwrap());
+        put(out, section.relocations().count() as u64);
+        for (offset, r) in section.relocations() { relocation(out, offset, r); }
     }
     put(out, file.symbols().count() as u64);
     for symbol in file.symbols() {
@@ -51,6 +140,15 @@ fn record(out: &mut Vec<u8>, bytes: &[u8], machine: u32) {
         put(out, symbol.size());
         out.push(symbol.is_undefined() as u8);
         out.push(symbol.is_global() as u8);
+        out.push(symbol.is_weak() as u8);
+        use object::SymbolSection as Scope;
+        let (tag, id) = match symbol.section() {
+            Scope::None => (1, 0), Scope::Undefined => (2, 0), Scope::Absolute => (3, 0),
+            Scope::Common => (4, 0), Scope::Section(index) => (5, index.0), _ => (0, 0),
+        };
+        out.push(tag);
+        put(out, id as u64);
+        assert_eq!(symbol.is_common(), tag == 4);
     }
 }
 
@@ -249,6 +347,8 @@ fn main() {
         (Coff, X86_64, Little, 0x8664), (Coff, I386, Little, 0x14c),
         (Coff, Aarch64, Little, 0xaa64),
     ] {
+        record(&mut out, &rich(fmt, arch, endian), cpu);
+        count += 1;
         for n in [1, 2, 3, 7, 8, 15, 16, 31, 63, 255, 256, 511] {
             let mut build = object::write::Object::new(fmt, arch, endian);
             for (name, align) in [(".long-data", 8), ("short", 1), ("abcdefgh", 4)] {

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+pub const UNKNOWN: u8 = 0;
+pub const NONE: u8 = 1;
+pub const UNDEFINED: u8 = 2;
+pub const ABSOLUTE: u8 = 3;
+pub const COMMON: u8 = 4;
+pub const INDEXED: u8 = 5;
+
+/// Classify st_shndx without extended numbering. STT_FILE isn't absolute.
+pub fn elf(index: u16, info: u8) -> u8
+    ensures exact { result ≡ specs.elf index info }
+    ensures valid { result ≡ 5 → (0 < index) × (index < 65280) }
+{
+    if index == 0 { return UNDEFINED; }
+    if index < 0xff00 { return INDEXED; }
+    if index == 0xfff1 { return if info % 16 == 4 { NONE } else { ABSOLUTE }; }
+    if index == 0xfff2 { return COMMON; }
+    UNKNOWN
+}
+
+pub fn macho(index: u8, tag: u8, value: u64) -> u8
+    ensures exact { result ≡ specs.macho index tag value }
+    ensures valid { result ≡ 5 → 0 < index }
+{
+    if tag >= 32 { return UNKNOWN; }
+    let typ = tag / 2 % 8;
+    if typ == 0 { return if value == 0 { UNDEFINED } else { COMMON }; }
+    if typ == 1 { return ABSOLUTE; }
+    if typ == 7 && index != 0 { return INDEXED; }
+    UNKNOWN
+}
+
+pub fn coff(index: u16, class: u8, value: u32) -> u8
+    ensures exact { result ≡ specs.coff index class value }
+    ensures valid { result ≡ 5 → (0 < index) × (index < 65280) }
+{
+    if obj_symbol::ordinary(index) { return INDEXED; }
+    if index == 0 {
+        if class == 2 { return if value == 0 { UNDEFINED } else { COMMON }; }
+        if class == 104 { return UNDEFINED; }
+        return UNKNOWN;
+    }
+    if index == 0xffff { return ABSOLUTE; }
+    if index == 0xfffe && class == 103 { return NONE; }
+    UNKNOWN
+}
