@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub window : Bytes → ℕ → ℕ → Option Bytes
+window xs i n = cond (leb (i + n) (length xs)) (Some (take n (drop i xs))) None
+
+abbrev pub combine : Bool → ℕ → ℕ → ℕ → ℕ
+combine big scale a b = cond big (scale * a + b) (scale * b + a)
+
+abbrev pub half : Bytes → ℕ → Bool → ℕ
+half xs i big = combine big 256 (get_or xs i 0) (get_or xs (i + 1) 0)
+
+abbrev pub word : Bytes → ℕ → Bool → ℕ
+word xs i big = combine big 65536 (half xs i big) (half xs (i + 2) big)
+
+abbrev pub long : Bytes → ℕ → Bool → ℕ
+long xs i big = combine big 4294967296 (word xs i big) (word xs (i + 4) big)
+
+abbrev pub read : Bytes → ℕ → ℕ → Bool → Option ℕ
+read xs i n big =
+    cond (leb (i + n) (length xs))
+        (cond (eqb n 1) (Some (get_or xs i 0))
+        (cond (eqb n 2) (Some (half xs i big))
+        (cond (eqb n 4) (Some (word xs i big))
+        (cond (eqb n 8) (Some (long xs i big)) None)))) None
+
+abbrev pub nul : Bytes → ℕ → ℕ
+nul [] i = i
+nul (b ∷ rest) i = cond (eqb b 0) i (nul rest (i + 1))

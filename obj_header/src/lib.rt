@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use obj_bytes::{long, word, half};
+
+/// Object type, machine, section table offset, stride, count and string table index.
+pub fn elf(xs: &[u8], big: bool, wide: bool) -> Option<(u16, u16, usize, usize, usize, usize)>
+    ensures exact { result ≡ specs.elf xs.now big wide }
+{
+    let size = if wide { 64usize } else { 52usize };
+    if xs.len() < size { return None; }
+    let off = if wide { long(xs, 40, big) } else { word(xs, 32, big) as u64 };
+    let base = if wide { 58usize } else { 46usize };
+    Some((half(xs, 16, big), half(xs, 18, big), off as usize,
+          half(xs, base, big) as usize, half(xs, base + 2, big) as usize,
+          half(xs, base + 4, big) as usize))
+}
+
+/// Object type, CPU, command count and command table size.
+pub fn macho(xs: &[u8], big: bool, wide: bool) -> Option<(u32, u32, usize, usize)>
+    ensures exact { result ≡ specs.macho xs.now big wide }
+{
+    if xs.len() < (if wide { 32 } else { 28 }) { return None; }
+    Some((word(xs, 12, big), word(xs, 4, big),
+          word(xs, 16, big) as usize, word(xs, 20, big) as usize))
+}
+
+/// Machine, section count, symbol table offset and count, optional header size.
+pub fn coff(xs: &[u8]) -> Option<(u16, usize, usize, usize, usize)>
+    ensures exact { result ≡ specs.coff xs.now }
+{
+    if xs.len() < 20 { return None; }
+    Some((half(xs, 0, false), half(xs, 2, false) as usize,
+          word(xs, 8, false) as usize, word(xs, 12, false) as usize,
+          half(xs, 16, false) as usize))
+}

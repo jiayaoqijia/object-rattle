@@ -1,0 +1,4 @@
+"""Cross-format object file processing in Rattle."""
+module(name = "object_rattle")
+bazel_dep(name = "rattle")
+local_path_override(module_name = "rattle", path = "../rattle/rattle")

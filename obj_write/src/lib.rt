@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn le32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.le32 n }
+{
+    out.push((n % 256) as u8);
+    out.push((n / 256 % 256) as u8);
+    out.push((n / 65536 % 256) as u8);
+    out.push((n / 16777216) as u8);
+}
+
+fn header(wide: bool, n: u32) -> Vec<u8>
+    ensures exact { result ≡ specs.header wide n }
+    ensures size { length result ≡ 60 }
+{
+    let mut out = Vec::new();
+    // IMAGE_FILE_HEADER. Machine and one section.
+    le32(&mut out, if wide { 0x18664 } else { 0x1014c });
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    // IMAGE_SECTION_HEADER. Name ".data" and no mapped address.
+    le32(&mut out, 0x7461642e);
+    le32(&mut out, 97);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, n);
+    le32(&mut out, 60);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, 0);
+    le32(&mut out, 0xc0100040);
+    out
+}
+
+/// Write one .data section without symbols or relocations, targeting i386 or x86-64.
+pub fn coff(wide: bool, data: &[u8]) -> Option<Vec<u8>>
+    ensures exact { result ≡ specs.coff wide data.now }
+    ensures size { (b : _) → result ≡ Some b → length b ≡ length data.now + 60 }
+{
+    if data.len() > 4294967235 { return None; }
+    let mut out = header(wide, data.len() as u32);
+    out.extend_from_slice(data);
+    Some(out)
+}

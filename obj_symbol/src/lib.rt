@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use obj_bytes::{half, word, long};
+
+/// Name index, address, size, raw section number, undefined, global.
+pub type Symbol = (u32, u64, u64, u16, bool, bool);
+
+pub fn elf(xs: &[u8], big: bool, wide: bool) -> Option<Symbol>
+    ensures exact { result ≡ specs.elf xs.now big wide }
+{
+    if xs.len() < (if wide { 24 } else { 16 }) { return None; }
+    let info = xs[if wide { 4 } else { 12 }];
+    let index = half(xs, if wide { 6 } else { 14 }, big);
+    let value = if wide { long(xs, 8, big) } else { word(xs, 4, big) as u64 };
+    let size = if wide { long(xs, 16, big) } else { word(xs, 8, big) as u64 };
+    // SHN_COMMON stores alignment, not a symbol address.
+    let address = if index == 0xfff2 { 0 } else { value };
+    Some((word(xs, 0, big), address, size, index, index == 0, info >= 16))
+}
+
+pub fn macho(xs: &[u8], big: bool, wide: bool) -> Option<Symbol>
+    ensures exact { result ≡ specs.macho xs.now big wide }
+    ensures undef { (p : _) → result ≡ Some p → p.4 ≡ true → (p.1 ≡ 0) × (p.2 ≡ 0) }
+{
+    if xs.len() < (if wide { 16 } else { 12 }) { return None; }
+    let tag = xs[4];
+    if tag >= 32 { return None; } // STAB debugging record
+    let value = if wide { long(xs, 8, big) } else { word(xs, 8, big) as u64 };
+    let und = tag % 16 < 2;
+    let missing = und && value == 0;
+    let address = if und { 0 } else { value };
+    let size = if und { value } else { 0 };
+    Some((word(xs, 0, big), address, size, xs[5] as u16, missing, missing || tag % 2 == 1))
+}
+
+/// Raw value, section number (two's complement), type, class and auxiliary count.
+pub fn coff(xs: &[u8]) -> Option<(u32, u16, u16, u8, u8)>
+    ensures exact { result ≡ specs.coff xs.now }
+{
+    if xs.len() < 18 { return None; }
+    Some((word(xs, 8, false), half(xs, 12, false), half(xs, 14, false), xs[16], xs[17]))
+}

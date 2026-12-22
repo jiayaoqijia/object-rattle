@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+use Rattle.obj_bytes.specs as bytes
+
+abbrev pub Symbol : Type 0
+Symbol = ℕ × ℕ × ℕ × ℕ × Bool × Bool
+
+abbrev pub elf : bytes.Bytes → Bool → Bool → Option Symbol
+elf xs big wide =
+    let info = get_or xs (cond wide 4 12) 0 in
+    let section = bytes.half xs (cond wide 6 14) big in
+    let value = cond wide (bytes.long xs 8 big) (bytes.word xs 4 big) in
+    let size = cond wide (bytes.long xs 16 big) (bytes.word xs 8 big) in
+    cond (leb (cond wide 24 16) (length xs))
+        (Some (bytes.word xs 0 big, cond (eqb section 65522) 0 value,
+               size, section, eqb section 0, leb 16 info)) None
+
+abbrev pub macho : bytes.Bytes → Bool → Bool → Option Symbol
+macho xs big wide =
+    let tag = get_or xs 4 0 in
+    let value = cond wide (bytes.long xs 8 big) (bytes.word xs 8 big) in
+    let external = eqb (tag % 2) 1 in
+    let und = ltb (tag % 16) 2 in
+    let missing = und && eqb value 0 in
+    cond (leb (cond wide 16 12) (length xs) && ltb tag 32)
+        (Some (bytes.word xs 0 big, cond und 0 value, cond und value 0,
+               get_or xs 5 0, missing, missing || external)) None
+
+abbrev pub coff : bytes.Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+coff xs = cond (leb 18 (length xs))
+    (Some (bytes.word xs 8 false, bytes.half xs 12 false, bytes.half xs 14 false,
+           get_or xs 16 0, get_or xs 17 0)) None

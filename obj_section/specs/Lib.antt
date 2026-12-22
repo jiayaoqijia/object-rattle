@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+use Rattle.obj_bytes.specs as bytes
+
+-- String-table index, address (RVA in PE), logical length,
+-- raw file offset, length on disk, present in file.
+abbrev pub Row : Type 0
+Row = ℕ × ℕ × ℕ × ℕ × ℕ × Bool
+
+abbrev pub row : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Row
+row index addr logical off n stored = (index, addr, logical, off, cond stored n 0, stored)
+
+abbrev pub elf : bytes.Bytes → Bool → Bool → Option Row
+elf xs big wide =
+    let index = bytes.word xs 0 big in
+    let stored = not (eqb (bytes.word xs 4 big) 8) in
+    let addr = cond wide (bytes.long xs 16 big) (bytes.word xs 12 big) in
+    let off = cond wide (bytes.long xs 24 big) (bytes.word xs 16 big) in
+    let n = cond wide (bytes.long xs 32 big) (bytes.word xs 20 big) in
+    cond (leb (cond wide 64 40) (length xs)) (Some (row index addr n off n stored)) None
+
+abbrev pub macho : bytes.Bytes → Bool → Bool → Option Row
+macho xs big wide =
+    let addr = cond wide (bytes.long xs 32 big) (bytes.word xs 32 big) in
+    let n = cond wide (bytes.long xs 40 big) (bytes.word xs 36 big) in
+    let off = bytes.word xs (cond wide 48 40) big in
+    let k = bytes.word xs (cond wide 64 56) big % 256 in
+    let stored = not (eqb k 1 || eqb k 12 || eqb k 18) in
+    cond (leb (cond wide 80 68) (length xs)) (Some (row 0 addr n off n stored)) None
+
+abbrev pub coff : bytes.Bytes → Bool → Option Row
+coff xs image =
+    let addr = bytes.word xs 12 false in
+    let raw = bytes.word xs 16 false in
+    let logical = cond image (bytes.word xs 8 false) raw in
+    let off = bytes.word xs 20 false in
+    let n = cond (ltb raw logical) raw logical in
+    let stored = cond image (ltb 0 n) (ltb (bytes.word xs 36 false % 256) 128) in
+    cond (leb 40 (length xs)) (Some (row 0 addr logical off n stored)) None

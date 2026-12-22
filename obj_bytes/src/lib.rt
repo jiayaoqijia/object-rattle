@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+/// Borrow an exact file window without overflow in the offset calculation.
+pub fn window(xs: &[u8], offset: usize, n: usize) -> Option<&[u8]>
+    ensures exact { elim result [ None ↦ None | Some p ↦ Some p.now ] ≡ specs.window xs.now offset n }
+    ensures bounds { (p : _) → result ≡ Some p → (offset + n ≤ length xs.now) × (length p.now ≡ n) }
+    ensures complete { result ≡ None → length xs.now < offset + n }
+{
+    if offset > xs.len() || n > xs.len() - offset { return None; }
+    Some(xs.split_at(offset).1.split_at(n).0)
+}
+
+pub fn half(xs: &[u8], i: usize, big: bool) -> u16
+    requires { i + 2 ≤ length xs.now }
+    ensures { result ≡ specs.half xs.now i big }
+{
+    let a = xs[i] as u16;
+    let b = xs[i + 1] as u16;
+    if big { 256 * a + b } else { 256 * b + a }
+}
+
+pub fn word(xs: &[u8], i: usize, big: bool) -> u32
+    requires { i + 4 ≤ length xs.now }
+    ensures { result ≡ specs.word xs.now i big }
+{
+    let a = half(xs, i, big) as u32;
+    let b = half(xs, i + 2, big) as u32;
+    if big { 65536 * a + b } else { 65536 * b + a }
+}
+
+pub fn long(xs: &[u8], i: usize, big: bool) -> u64
+    requires { i + 8 ≤ length xs.now }
+    ensures { result ≡ specs.long xs.now i big }
+{
+    let a = word(xs, i, big) as u64;
+    let b = word(xs, i + 4, big) as u64;
+    if big { 4294967296 * a + b } else { 4294967296 * b + a }
+}
+
+/// Checked unaligned integer read. Width must be 1, 2, 4 or 8.
+pub fn read(xs: &[u8], i: usize, n: usize, big: bool) -> Option<u64>
+    ensures exact { result ≡ specs.read xs.now i n big }
+    ensures bounds { (v : _) → result ≡ Some v → i + n ≤ length xs.now }
+{
+    if i > xs.len() || n > xs.len() - i { return None; }
+    if n == 1 { return Some(xs[i] as u64); }
+    if n == 2 { return Some(half(xs, i, big) as u64); }
+    if n == 4 { return Some(word(xs, i, big) as u64); }
+    if n == 8 { return Some(long(xs, i, big)); }
+    None
+}
+
+/// Length before NUL, or the whole length for a fixed-width field.
+pub fn nul(xs: &[u8]) -> usize
+    ensures exact { result ≡ specs.nul xs.now 0 }
+    ensures bound { result ≤ length xs.now }
+{
+    let mut i = 0usize;
+    for &b in xs {
+        if b == 0 { return i; }
+        i += 1;
+    }
+    i
+}

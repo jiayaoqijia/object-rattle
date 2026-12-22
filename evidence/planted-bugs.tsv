@@ -1,0 +1,6 @@
+endian	65536 * b + a	65536 * a + b	obj_bytes/src/lib.rt
+padding	raw < logical	raw > logical	obj_section/src/lib.rt
+class	if class == 2	if class == 3	obj_kind/src/lib.rt
+shoff	long(xs, 40, big)	long(xs, 32, big)	obj_header/src/lib.rt
+binding	info >= 16	info > 16	obj_symbol/src/lib.rt
+section-offset	le32(&mut out, 60);	le32(&mut out, 64);	obj_write/src/lib.rt

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+// Each public decoder takes a section header, not the whole file. Results
+// are (name index, address, memory size, file offset, file size, stored).
+use obj_bytes::{long, word};
+
+pub type Row = (u32, u64, u64, usize, usize, bool);
+
+fn row(index: u32, addr: u64, logical: u64, off: u64, n: u64, stored: bool) -> Row
+    ensures exact { result ≡ specs.row index addr logical off n stored }
+    ensures absent { stored ≡ false → result.4 ≡ 0 }
+{
+    (index, addr, logical, off as usize, if stored { n as usize } else { 0 }, stored)
+}
+
+/// SHT_NOBITS contributes memory but no bytes in the object file.
+pub fn elf(xs: &[u8], big: bool, wide: bool) -> Option<Row>
+    ensures exact { result ≡ specs.elf xs.now big wide }
+    ensures bound { (p : _) → result ≡ Some p → p.4 ≤ p.2 }
+{
+    if xs.len() < 40 { return None; }
+    let index = word(xs, 0, big);
+    let stored = word(xs, 4, big) != 8;
+    if wide {
+        if xs.len() < 64 { return None; }
+        let n = long(xs, 32, big);
+        return Some(row(index, long(xs, 16, big), n, long(xs, 24, big), n, stored));
+    }
+    let n = word(xs, 20, big) as u64;
+    Some(row(index, word(xs, 12, big) as u64, n, word(xs, 16, big) as u64, n, stored))
+}
+
+fn present(bits: u32) -> bool
+    ensures { result ≡ not (eqb (bits % 256) 1 || eqb (bits % 256) 12 || eqb (bits % 256) 18) }
+{
+    let tag = bits % 256;
+    tag != 1 && tag != 12 && tag != 18
+}
+
+/// Mach-O thin objects up to four GiB. The name is in the first 16 bytes.
+pub fn macho(xs: &[u8], big: bool, wide: bool) -> Option<Row>
+    ensures exact { result ≡ specs.macho xs.now big wide }
+    ensures bound { (p : _) → result ≡ Some p → p.4 ≤ p.2 }
+{
+    if xs.len() < 68 { return None; }
+    if wide {
+        if xs.len() < 80 { return None; }
+        let n = long(xs, 40, big);
+        return Some(row(0, long(xs, 32, big), n, word(xs, 48, big) as u64, n, present(word(xs, 64, big))));
+    }
+    let n = word(xs, 36, big) as u64;
+    Some(row(0, word(xs, 32, big) as u64, n, word(xs, 40, big) as u64, n, present(word(xs, 56, big))))
+}
+
+/// PE sections use their RVA. Padding at file alignment is excluded.
+/// Raw COFF objects use SizeOfRawData even for uninitialized data.
+pub fn coff(xs: &[u8], image: bool) -> Option<Row>
+    ensures exact { result ≡ specs.coff xs.now image }
+    ensures bound { (p : _) → result ≡ Some p → p.4 ≤ p.2 }
+{
+    if xs.len() < 40 { return None; }
+    let addr = word(xs, 12, false) as u64;
+    let raw = word(xs, 16, false) as u64;
+    let off = word(xs, 20, false) as u64;
+    if image {
+        let logical = word(xs, 8, false) as u64;
+        let n = if raw < logical { raw } else { logical };
+        return Some(row(0, addr, logical, off, n, n > 0));
+    }
+    Some(row(0, addr, raw, off, raw, word(xs, 36, false) % 256 < 128))
+}

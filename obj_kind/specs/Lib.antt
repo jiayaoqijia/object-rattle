@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+use Rattle.obj_bytes.specs as bytes
+
+abbrev pub coff : ℕ → Bool
+coff n = eqb n 452 || eqb n 43620 || eqb n 42561 || (leb 496 n && leb n 498) || eqb n 332 || eqb n 34404
+
+abbrev pub nt : bytes.Bytes → Option ℕ
+nt xs =
+    let i = bytes.word xs 60 false in
+    cond (leb 64 (length xs) && eqb (bytes.half xs 0 false) 23117 &&
+          leb (i + 120) (length xs) && eqb (bytes.word xs i false) 17744) (Some i) None
+
+abbrev pub pe : bytes.Bytes → ℕ
+pe xs = elim (nt xs) [
+    | None ↦ 0
+    | Some i ↦ let magic = bytes.half xs (i + 24) false in
+        cond (eqb magic 267) 6 (cond (eqb magic 523) 7 0)
+]
+
+abbrev pub classify : ℕ → ℕ → ℕ → ℕ
+classify signature class first =
+    cond (eqb signature 2135247942)
+        (cond (eqb class 1) 1 (cond (eqb class 2) 2 0))
+    (cond (eqb signature 4277009102 || eqb signature 3472551422) 3
+    (cond (eqb signature 4277009103 || eqb signature 3489328638) 4
+    (cond (coff first) 5 0)))
+
+abbrev pub parse : bytes.Bytes → ℕ
+parse xs =
+    let first = bytes.half xs 0 false in
+    cond (ltb (length xs) 16) 0
+    (cond (eqb first 23117) (pe xs) (classify (bytes.word xs 0 true) (get_or xs 4 0) first))

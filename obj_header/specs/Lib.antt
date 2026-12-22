@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+use Rattle.obj_bytes.specs as bytes
+
+abbrev pub Elf : Type 0
+Elf = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev pub elf : bytes.Bytes → Bool → Bool → Option Elf
+elf xs big wide =
+    let typ = bytes.half xs 16 big in
+    let machine = bytes.half xs 18 big in
+    let off = cond wide (bytes.long xs 40 big) (bytes.word xs 32 big) in
+    let base = cond wide 58 46 in
+    cond (leb (cond wide 64 52) (length xs))
+        (Some (typ, machine, off, bytes.half xs base big, bytes.half xs (base + 2) big, bytes.half xs (base + 4) big)) None
+
+abbrev pub macho : bytes.Bytes → Bool → Bool → Option (ℕ × ℕ × ℕ × ℕ)
+macho xs big wide =
+    cond (leb (cond wide 32 28) (length xs))
+        (Some (bytes.word xs 12 big, bytes.word xs 4 big, bytes.word xs 16 big, bytes.word xs 20 big)) None
+
+abbrev pub coff : bytes.Bytes → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+coff xs = cond (leb 20 (length xs))
+    (Some (bytes.half xs 0 false, bytes.half xs 2 false, bytes.word xs 8 false,
+           bytes.word xs 12 false, bytes.half xs 16 false)) None

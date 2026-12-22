@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌+◌, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.obj_bytes.crate.given {𝓁} as ask
+use Rattle.obj_bytes.specs as spec
+
+abbrev pub nul : ask.nul-given
+nul = record {
+    loop-b = λ a. (spec.nul a.b-iterator a.i ≡ spec.nul a.xs.now 0) ×
+        (a.i + length a.b-iterator ≡ length a.xs.now);
+}

@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use
+    Bool, List, Option, None, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌||◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌
+from native.List use get_or
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub le32 : ℕ → Bytes
+le32 n = [ n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 ]
+
+-- COFF file header, one writable initialized section, then the supplied data.
+abbrev pub header : Bool → ℕ → Bytes
+header wide n =
+    [ cond wide 100 76, cond wide 134 1, 1, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      46, 100, 97, 116, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+    ++ le32 n ++
+    [ 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 16, 192 ]
+
+abbrev pub coff : Bool → Bytes → Option Bytes
+coff wide xs = cond (leb (length xs + 60) 4294967295)
+    (Some (header wide (length xs) ++ xs)) None

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-labelledby="title">
+  <title id="title">Object file, section records and a marked byte range</title>
+  <rect width="200" height="200" rx="42" fill="#102336"/>
+  <path fill="#eff6ef" d="M47 27h72l34 34v112H47Z"/>
+  <path fill="#7398a8" d="M119 27v34h34Z"/>
+  <path stroke="#204860" stroke-width="10" d="M63 52h36M63 84h74M63 104h25M98 104h39M63 124h74M63 144h48"/>
+  <rect x="93" y="96" width="49" height="16" fill="#00aa83"/>
+  <path fill="none" stroke="#00aa83" stroke-width="5" d="M135 104h34v44h-16"/>
+</svg>

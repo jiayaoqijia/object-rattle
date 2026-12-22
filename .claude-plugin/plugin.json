@@ -1,0 +1,7 @@
+{
+  "name": "object-rattle",
+  "version": "0.0.1",
+  "description": "Read object sections and symbols and write a data-only COFF object.",
+  "author": { "name": "jiayaoqijia" },
+  "license": "GPL-3.0-only"
+}

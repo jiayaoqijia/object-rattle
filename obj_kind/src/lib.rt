@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+pub const UNKNOWN: u8 = 0;
+pub const ELF32: u8 = 1;
+pub const ELF64: u8 = 2;
+pub const MACH32: u8 = 3;
+pub const MACH64: u8 = 4;
+pub const COFF: u8 = 5;
+pub const PE32: u8 = 6;
+pub const PE64: u8 = 7;
+
+fn coff(machine: u16) -> bool
+    ensures { result ≡ specs.coff machine }
+{
+    machine == 0x01c4 || machine == 0xaa64 || machine == 0xa641 ||
+    (machine >= 0x01f0 && machine <= 0x01f2) || machine == 0x014c || machine == 0x8664
+}
+
+/// PE signature position, with enough bytes for the fixed PE32 headers.
+pub fn nt(xs: &[u8]) -> Option<usize>
+    ensures exact { result ≡ specs.nt xs.now }
+    ensures bound { (p : _) → result ≡ Some p → p + 120 ≤ length xs.now }
+{
+    if xs.len() < 64 || obj_bytes::half(xs, 0, false) != 0x5a4d { return None; }
+    let i = obj_bytes::word(xs, 60, false) as usize;
+    if i + 120 > xs.len() || obj_bytes::word(xs, i, false) != 0x4550 { return None; }
+    Some(i)
+}
+
+fn pe(xs: &[u8]) -> u8
+    ensures { result ≡ specs.pe xs.now }
+    ensures { result ≤ 7 }
+{
+    let i = match nt(xs) { None => return UNKNOWN, Some(i) => i };
+    let magic = obj_bytes::half(xs, i + 24, false);
+    if magic == 0x10b { return PE32; }
+    if magic == 0x20b { return PE64; }
+    UNKNOWN
+}
+
+fn classify(signature: u32, class: u8, first: u16) -> u8
+    ensures { result ≡ specs.classify signature class first }
+    ensures { result ≤ 5 }
+{
+    if signature == 0x7f454c46 {
+        if class == 1 { return ELF32; }
+        if class == 2 { return ELF64; }
+        return UNKNOWN;
+    }
+    if signature == 0xfeedface || signature == 0xcefaedfe { return MACH32; }
+    if signature == 0xfeedfacf || signature == 0xcffaedfe { return MACH64; }
+    if coff(first) { return COFF; }
+    UNKNOWN
+}
+
+/// Signature detection is separate from file and section validation.
+pub fn parse(xs: &[u8]) -> u8
+    ensures exact { result ≡ specs.parse xs.now }
+    ensures range { result ≤ 7 }
+    ensures minimum { 0 < result → 16 ≤ length xs.now }
+{
+    if xs.len() < 16 { return UNKNOWN; }
+    let first = obj_bytes::half(xs, 0, false);
+    if first == 0x5a4d { return pe(xs); }
+    classify(obj_bytes::word(xs, 0, true), xs[4], first)
+}

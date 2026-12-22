@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "object_test",
+    deps = ["@rattle//library/std", "//object", "//obj_bytes", "//obj_kind", "//obj_write"],
+    o3 = True,
+)
